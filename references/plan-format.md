@@ -19,7 +19,7 @@ All paths are relative to the plan file's folder (absolute also fine).
               "black": 0.025, "halation": 0.3, "halation_tint": [1.0, 0.45, 0.35]},
     "grain": 0.032, "vignette": 0.22, "push": 0.04,
     "type": {"font": "/abs/fonts/Archivo%5Bwdth,wght%5D.ttf", "axes": [800, 62],
-             "size": 172, "upper": true, "mode": "word",          // or "line"
+             "size": 172, "upper": true, "mode": "word",          // "word" | "line" | "apple"
              "y": 0.63, "tracking": 1, "color": [238, 234, 228],
              "accent": [198, 28, 46], "accent_words": ["dangerous"],
              "hold": 0.3, "fade_in": 0.0, "rise": 0, "max_width": 0.82,
@@ -42,6 +42,9 @@ Shot fields
 - `at` – edit-timeline second the shot starts (beat or word time from `beats.py`); a shot ends
   where the next begins.
 - `clip`, `in` – source file and in-point (seconds into the clip).
+- `mode: "apple"` (Apple Music-style lyrics) extra fields: `x` (left margin, 0.075), `before`/`after`
+  (context lines, 1/1), `dim` (0.3), `line_gap` (0.42), `scroll` (s, 0.45), `wipe_soft` (px, 9),
+  `defocus` (px, 2.2), `lead` (s the first line shows early, 0.5), `top`/`bottom` safe zone (0.14/0.78).
 - Ad-libs in brackets, e.g. `(she was lovin' me)`, are hidden as a whole group
   (`type.skip_parens`, default true).
 - `x`, `y` – centre of the output-aspect crop window in the source (0..1). Put faces/eyes

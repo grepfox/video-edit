@@ -94,6 +94,10 @@ One typeface per edit, chosen for the song. Fonts come from `setup.sh` (OFL, Goo
 - **Smooth / narrative** (Billie Jean): Instrument Serif Italic, sentence case, size ~100,
   `mode line` (the line builds word by word as sung), y ~0.68 (stay above the Shorts UI -
   see what-works.md §2), fade_in 0.08, rise 10, `scrim` 0.35 for legibility on bright plates.
+- **Apple Music style** (`mode apple`): left-aligned stack, the sung line bright and filling word by
+  word with a soft wipe, one dim/defocused line before and after, smooth scroll-up on each new
+  line. Inter Tight `axes [760]`, sentence case, size ~86, tracking -1.5, y ~0.6, x 0.075,
+  max_width 0.8, dim 0.3, scrim 0.3. Best when the words carry the story (Chicago × Perfect Blue).
 - **Clean modern** (fight edits): Inter Tight `axes [650]`, uppercase, size ~120, tracking 2-4.
 - Never: glow, neon outline, gradient fill, stroke outlines, bouncing scale pops, emoji,
   Bebas/Montserrat/Impact. A soft low-opacity drop shadow is the only effect.

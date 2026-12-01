@@ -290,6 +290,8 @@ class Type:
         self.frame = frame
         mode = self.t.get("mode", "word")
         hold = self.t.get("hold", 0.35)
+        if mode == "apple":
+            return self._apple(t)
         if mode == "word":
             cur = [w for w in self.words if w["t0"] <= t < max(w["t1"] + hold, w["t0"] + 0.22)]
             if not cur:
@@ -310,6 +312,100 @@ class Type:
         if t > end or (nxt and t >= nxt[0]["t0"]):
             return None
         return self._render([(w, self._txt(w["w"])) for w in lw], t, line_mode=True)
+
+    # ---------------------------------------------------------- Apple Music-style lyrics
+    def _wrap(self, font, words, track, maxw):
+        space = font.getlength(" ") + track
+        rows, cur, cw = [], [], 0
+        for w in words:
+            s = self._txt(w["w"])
+            ww = sum(font.getlength(ch) + track for ch in s) - track
+            if cur and cw + space + ww > maxw:
+                rows.append(cur)
+                cur, cw = [], 0
+            cur.append((w, s, ww))
+            cw += (space if len(cur) > 1 else 0) + ww
+        if cur:
+            rows.append(cur)
+        return rows, space
+
+    def _apple(self, t):
+        """Left-aligned stack of lines: the active line is bright and fills word by word with a
+        soft left-to-right wipe as each word is sung; neighbours are dimmed and defocused; the
+        stack scrolls up with an ease-out when the line changes (Apple Music time-synced lyrics)."""
+        T = self.t
+        if not hasattr(self, "_lines"):
+            from itertools import groupby
+            self._lines = [list(g) for _, g in groupby(self.words, key=lambda w: w["line"])]
+            font, track = self.font, T.get("tracking", 0)
+            self._lay = [self._wrap(font, l, track, W * T.get("max_width", 0.78)) for l in self._lines]
+        L = self._lines
+        if not L:
+            return None
+        font, track = self.font, T.get("tracking", 0)
+        asc, desc = font.getmetrics()
+        lh = (asc + desc) * T.get("leading", 1.0)
+        gap = lh * T.get("line_gap", 0.42)
+        heights = [len(r[0]) * lh for r in self._lay]
+        starts = [l[0]["t0"] for l in L]
+        lead = T.get("lead", 0.5)
+        end = L[-1][-1]["t1"] + T.get("hold", 0.8)
+        if t < starts[0] - lead or t > end + 0.3:
+            return None
+        vis = clamp((t - (starts[0] - lead)) / 0.25) * clamp((end + 0.3 - t) / 0.3)
+        c = max([i for i, s0 in enumerate(starts) if s0 <= t], default=-1)
+        cd = max(c, 0)
+        offset = 0.0
+        if c >= 1:
+            k = ease_out(clamp((t - starts[c]) / T.get("scroll", 0.45)))
+            offset = (1 - k) * (heights[c - 1] + gap)
+        anchor, x0 = H * T.get("y", 0.56), W * T.get("x", 0.075)
+        top, bottom = H * T.get("top", 0.14), H * T.get("bottom", 0.78)   # platform safe zone
+        dim = T.get("dim", 0.3)
+        alpha = np.zeros((H, W), np.float32)
+        for j in range(max(0, cd - T.get("before", 1)), min(len(L), cd + 1 + T.get("after", 1))):
+            y = anchor + offset
+            if j < cd:
+                y -= sum(heights[m] + gap for m in range(j, cd))
+            else:
+                y += sum(heights[m] + gap for m in range(cd, j))
+            if j != c and (y < top - lh * 0.3 or y + heights[j] > bottom):
+                continue          # neighbours respect the safe zone; the sung line is never hidden
+            layer = Image.new("L", (W, H), 0)
+            d = ImageDraw.Draw(layer)
+            active = j == c
+            mask = Image.new("L", (W, H), 0) if active else None
+            md = ImageDraw.Draw(mask) if active else None
+            rows, space = self._lay[j]
+            for ri, row in enumerate(rows):
+                xx, yy = x0, y + ri * lh
+                for w, s, ww in row:
+                    cx = xx
+                    for ch in s:
+                        d.text((cx, yy), ch, font=font, fill=255)
+                        cx += font.getlength(ch) + track
+                    if active:
+                        frac = clamp((t - w["t0"]) / max(0.08, w["t1"] - w["t0"]))
+                        if frac > 0:
+                            md.rectangle([xx - 6, yy - lh * 0.15, xx + frac * (ww + 6), yy + lh * 1.05], fill=255)
+                    xx += ww + space
+            a = np.asarray(layer, np.float32) / 255
+            if active:
+                m = np.asarray(mask.filter(ImageFilter.GaussianBlur(T.get("wipe_soft", 9))), np.float32) / 255
+                a = a * (dim + (1 - dim) * m)
+            else:
+                dist = min(abs(j - cd), 2)
+                b = T.get("defocus", 2.2) * dist
+                if b > 0:
+                    a = np.asarray(layer.filter(ImageFilter.GaussianBlur(b)), np.float32) / 255
+                a = a * dim * (0.7 if dist >= 2 else 1.0)
+            alpha = 1 - (1 - alpha) * (1 - a)
+        alpha *= vis
+        col = np.array(T.get("color", [246, 246, 244]), np.float32) / 255
+        sh = cv2.GaussianBlur(alpha, (0, 0), 12) * T.get("shadow_opacity", 0.35) * (1 - alpha)
+        A = alpha + sh
+        rgb = np.where(A[..., None] > 1e-4, col * (alpha / np.maximum(A, 1e-4))[..., None], 0)
+        return np.dstack([rgb, A]).astype(np.float32)
 
     def _render(self, items, t, line_mode=False):
         T = self.t
