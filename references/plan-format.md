@@ -6,6 +6,7 @@ All paths are relative to the plan file's folder (absolute also fine).
 {
   "aspect": "9:16",                  // 9:16 (default) | 16:9 | 1:1 | 4:5
   "fps": 30,
+  "mb_per_30s": 28,                  // file-size budget: MB per 30 s (two-pass encode)
   "audio": "../song.mp4",            // any file ffmpeg can read
   "start": 81.41,                    // song second where the edit begins (put it on a beat)
   "duration": 33.6,                  // <= 60 for Shorts
@@ -41,6 +42,8 @@ Shot fields
 - `at` – edit-timeline second the shot starts (beat or word time from `beats.py`); a shot ends
   where the next begins.
 - `clip`, `in` – source file and in-point (seconds into the clip).
+- Ad-libs in brackets, e.g. `(she was lovin' me)`, are hidden as a whole group
+  (`type.skip_parens`, default true).
 - `x`, `y` – centre of the output-aspect crop window in the source (0..1). Put faces/eyes
   inside it: look at the contact sheet. `zoom` > 1 crops tighter.
 - `tr` – how this shot *enters*: cut (default), flash, whip (+`dir` ±1), zoom, blur, dip.

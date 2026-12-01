@@ -267,9 +267,17 @@ class Type:
                 self.small.set_variation_by_axes(t["axes"])
             except Exception:
                 pass
-        self.words = [dict(w, t0=w["t0"] - start, t1=w["t1"] - start) for w in words
-                      if w["t1"] > start and w["t0"] < start + dur
-                      and not (t.get("skip_parens", True) and w["w"].startswith("("))]
+        # backing-vocal ad-libs "(she was lovin' me)" span several tokens: drop the whole group
+        keep, inside = [], False
+        for w in words:
+            if w["w"].startswith("("):
+                inside = True
+            if not (inside and t.get("skip_parens", True)):
+                keep.append(w)
+            if w["w"].endswith(")"):
+                inside = False
+        self.words = [dict(w, t0=w["t0"] - start, t1=w["t1"] - start) for w in keep
+                      if w["t0"] >= start - 0.05 and w["t0"] < start + dur]   # no stray tail of the previous line
         for w in self.words:   # quotes are punctuation in the lrc, not something to typeset
             w["w"] = w["w"].strip('"')
         self.cache = {}
@@ -397,15 +405,26 @@ def main():
         band = np.exp(-((np.arange(H, dtype=np.float32) - ty) / (H * 0.13)) ** 2)
         scrim = (1 - st["type"]["scrim"] * band)[:, None, None].astype(np.float32)
 
+    out_path = os.path.join(base, plan["out"])
+    master = out_path + ".master.mkv"
+    seg = None
+    if "--segment" in sys.argv:                     # worker: render frames [n0, n1) only
+        k = sys.argv.index("--segment")
+        n0, n1, seg = int(sys.argv[k + 1]), int(sys.argv[k + 2]), sys.argv[k + 3]
+    else:                                           # parent: fan out over CPU cores
+        workers = int(sys.argv[sys.argv.index("--workers") + 1]) if "--workers" in sys.argv \
+            else max(1, min(8, (os.cpu_count() or 2) // 2))
+        render_parallel(sys.argv[1], nfr, workers, master, base, plan, start, dur)
+        deliver(master, out_path, dur, plan.get("mb_per_30s", 28.0))
+        os.remove(master)
+        print("done ->", plan["out"], f"({os.path.getsize(out_path) / 1e6:.1f} MB)")
+        return
+    cv2.setNumThreads(2)
+    # near-lossless intermediate; the size-targeted encode happens once, in deliver()
     enc = subprocess.Popen(
         ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS),
-         "-i", "-", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", os.path.join(base, plan["audio"]),
-         "-filter_complex", f"[1:a]afade=t=in:d=0.08,afade=t=out:st={dur - 0.6:.3f}:d=0.6,loudnorm=I=-14:TP=-1:LRA=11[a]",
-         "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-preset", "slow", "-crf", "17",
-         "-maxrate", "18M", "-bufsize", "36M", "-profile:v", "high", "-pix_fmt", "yuv420p",
-         "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-         "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-movflags", "+faststart",
-         os.path.join(base, plan["out"])], stdin=subprocess.PIPE)
+         "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "10", "-pix_fmt", "yuv420p",
+         "-threads", "2", seg], stdin=subprocess.PIPE)
 
     srcs = {}
 
@@ -436,7 +455,7 @@ def main():
         return place(img, sc, dx + drift, dy, rot)
 
     seeds = shake_offsets(7, nfr + 10)
-    for n in range(nfr):
+    for n in range(n0, n1):
         t = n / FPS
         i = max(k for k, s in enumerate(shots) if s["at"] <= t + 1e-6)
         s = shots[i]
@@ -541,8 +560,64 @@ def main():
             print(f"  frame {n}/{nfr}", flush=True)
     enc.stdin.close()
     enc.wait()
-    print("done ->", plan["out"])
+
+
+def render_parallel(plan_path, nfr, workers, master, base, plan, start, dur):
+    """split the timeline into contiguous frame ranges, render each in its own process,
+    then concat (stream copy) and mux the processed audio into the master."""
+    import time
+    bounds = [round(nfr * k / workers) for k in range(workers + 1)]
+    segs = [f"{master}.part{k:02d}.mkv" for k in range(workers)]
+    procs = [subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), plan_path, "--segment",
+                               str(bounds[k]), str(bounds[k + 1]), segs[k]],
+                              stdout=subprocess.DEVNULL) for k in range(workers)]
+    t0 = time.time()
+    while any(p.poll() is None for p in procs):
+        time.sleep(5)
+        done = sum(p.poll() is not None for p in procs)
+        print(f"  {done}/{workers} parts done, {time.time() - t0:.0f}s", flush=True)
+    if any(p.returncode for p in procs):
+        raise SystemExit("a render worker failed - run with --workers 1 to see the error")
+    lst = master + ".txt"
+    with open(lst, "w") as f:
+        f.writelines(f"file '{s}'\n" for s in segs)
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", lst,
+                    "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", os.path.join(base, plan["audio"]),
+                    "-filter_complex",
+                    f"[1:a]afade=t=in:d=0.08,afade=t=out:st={dur - 0.6:.3f}:d=0.6,loudnorm=I=-14:TP=-1:LRA=11[a]",
+                    "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "flac", master], check=True)
+    for f in segs + [lst]:
+        os.remove(f)
+
+
+def deliver(src, out, dur, mb_per_30s=28.0, audio_kbps=192):
+    """two-pass H.264 to a size budget: mb_per_30s megabytes per 30 s of video (default 28,
+    i.e. a 30 s edit lands under 30 MB). Two-pass spends the bits where the picture needs them,
+    which beats a CRF+maxrate cap on grainy, flashy edits."""
+    total_kbps = mb_per_30s * 8000 / 30.0
+    v_kbps = int(total_kbps * 0.97 - audio_kbps)           # ~3% container/mux headroom
+    log = out + ".2pass"
+    common = ["-c:v", "libx264", "-preset", "slow", "-b:v", f"{v_kbps}k",
+              "-maxrate", f"{int(v_kbps * 1.8)}k", "-bufsize", f"{int(v_kbps * 2)}k",
+              "-profile:v", "high", "-pix_fmt", "yuv420p", "-g", "60", "-bf", "3",
+              "-x264-params", "aq-mode=3:aq-strength=0.9:psy-rd=1.0,0.15",
+              "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+              "-passlogfile", log]
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", src] + common + ["-pass", "1", "-an", "-f", "null", "-"],
+                   check=True)
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", src] + common +
+                   ["-pass", "2", "-c:a", "aac", "-b:a", f"{audio_kbps}k", "-ar", "48000",
+                    "-movflags", "+faststart", out], check=True)
+    for f in os.listdir(os.path.dirname(os.path.abspath(log))):
+        if f.startswith(os.path.basename(log)):
+            os.remove(os.path.join(os.path.dirname(os.path.abspath(log)), f))
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1 and sys.argv[1] == "--shrink":
+        # re-encode an existing edit to the size budget: --shrink in.mp4 out.mp4 [mb_per_30s]
+        d = probe(sys.argv[2])[3]
+        deliver(sys.argv[2], sys.argv[3], d, float(sys.argv[4]) if len(sys.argv) > 4 else 28.0)
+        print(f"{sys.argv[3]}: {os.path.getsize(sys.argv[3]) / 1e6:.1f} MB")
+    else:
+        main()

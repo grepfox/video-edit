@@ -65,8 +65,9 @@ where the subject sits for the crop (`x`/`y`), bars, burned-in text, duplicates.
 the shot that answers it, put the cut on a beat or the key word, choose `tr`, slow-mo `speed`
 ramps, crop `x`; add `hits` for the drop. A one-line reason per shot keeps it honest.
 
-**6. Render.** `$PY scripts/render_edit.py plans/<name>.json` - about 0.5-0.7 s per output frame
-on CPU (30 s ≈ 10 min); run it in the background and plan the next thing meanwhile.
+**6. Render.** `$PY scripts/render_edit.py plans/<name>.json [--workers N]` - renders in parallel
+(default: half the CPU cores, max 8), ~4 min for a 30 s edit on 16 cores; run it in the background
+and plan the next thing meanwhile. `--workers 1` shows a worker's traceback if one fails.
 
 **7. Review before showing.** Grab stills at every cut and key word and read the image:
 ```bash
@@ -81,8 +82,10 @@ transitions), and honest caveats (rights/Content ID, credits the source asks for
 could not verify by ear). Offer to open it (`vlc <file>` / `xdg-open`).
 
 ## Notes
-- Output H.264 high, CRF 17 capped at 18 Mb/s, AAC 256 k, -14 LUFS, faststart. The cap matters:
-  film grain without it balloons files past 300 MB.
+- Output size is budgeted: the renderer writes a near-lossless master, then a two-pass H.264
+  encode at `mb_per_30s` (plan field, default 28 -> a 30 s edit lands under 30 MB; AAC 192 k,
+  -14 LUFS, faststart). Grain and flash frames eat bits, so two-pass beats a CRF cap here.
+  Shrink an existing file: `$PY scripts/render_edit.py --shrink in.mp4 out.mp4 [mb_per_30s]`.
 - Wide sources (2.39:1 films) keep ~23 % of their width in a 9:16 crop - favour close-ups and
   single-subject shots and set `x` per shot. Vertical phone footage fits 9:16 natively.
 - Respect remembered user preferences about captions, colours or pacing over the defaults here.
